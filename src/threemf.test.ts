@@ -34,6 +34,66 @@ function threeMf(files: Record<string, string>, gcodeBytes = 0): Uint8Array {
   return zipSync(entries);
 }
 
+/** The same archive as Bambu Studio writes it: Zip64, with the directory's offset and each entry's offset only in Zip64 fields. */
+function asZip64(zip: Uint8Array): Uint8Array {
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const eocd = zip.length - 22;
+  const count = view.getUint16(eocd + 10, true);
+  const dirOffset = view.getUint32(eocd + 16, true);
+  const parts: number[] = [];
+  const push = (n: number, bytes: number) => {
+    for (let i = 0; i < bytes; i++) parts.push(Math.floor(n / 2 ** (8 * i)) & 0xff);
+  };
+  const head = [...zip.subarray(0, dirOffset)];
+  let p = dirOffset;
+  const dir: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const nameLength = view.getUint16(p + 28, true);
+    const extraLength = view.getUint16(p + 30, true);
+    const commentLength = view.getUint16(p + 32, true);
+    const offset = view.getUint32(p + 42, true);
+    const fixed = [...zip.subarray(p, p + 46)];
+    fixed[30] = 12; // extra length: one Zip64 field of 8 bytes
+    fixed[31] = 0;
+    fixed.splice(42, 4, 0xff, 0xff, 0xff, 0xff);
+    parts.length = 0;
+    push(1, 2);
+    push(8, 2);
+    push(offset, 8);
+    dir.push(
+      ...fixed,
+      ...zip.subarray(p + 46, p + 46 + nameLength),
+      ...parts,
+      ...zip.subarray(p + 46 + nameLength + extraLength, p + 46 + nameLength + extraLength + commentLength),
+    );
+    p += 46 + nameLength + extraLength + commentLength;
+  }
+  const record64At = head.length + dir.length;
+  parts.length = 0;
+  push(0x06064b50, 4);
+  push(44, 8);
+  push(45, 2);
+  push(45, 2);
+  push(0, 4);
+  push(0, 4);
+  push(count, 8);
+  push(count, 8);
+  push(dir.length, 8);
+  push(head.length, 8);
+  push(0x07064b50, 4);
+  push(0, 4);
+  push(record64At, 8);
+  push(1, 4);
+  push(0x06054b50, 4);
+  push(0, 4);
+  push(count, 2);
+  push(count, 2);
+  push(dir.length, 4);
+  push(0xffffffff, 4);
+  push(0, 2);
+  return new Uint8Array([...head, ...dir, ...parts]);
+}
+
 /** A source that counts what is read. */
 function counted(bytes: Uint8Array): ByteSource & { readBytes: number } {
   const s = bytesSource(bytes);
@@ -93,6 +153,11 @@ describe("readThreeMf", () => {
     expect(a1.ok && "slicerMinutes" in a1.value).toBe(false);
     const p1s = await readThreeMf(bytesSource(threeMf({ "Metadata/slice_info.config": forPrinter("C12") })));
     expect(p1s.ok && p1s.value).toMatchObject({ slicedFor: "P1S", slicerMinutes: 100, printTimeMinutes: 130 });
+  });
+
+  it("readsZip64: a Bambu Studio export, Zip64 even when small, reads like any other", async () => {
+    const bytes = threeMf({ "Metadata/slice_info.config": SLICE, "3D/3dmodel.model": MODEL });
+    expect(await readThreeMf(bytesSource(asZip64(bytes)))).toEqual(await readThreeMf(bytesSource(bytes)));
   });
 
   it("refusesWhatIsNot3mf: a JPEG, an empty file and a zip without a model", async () => {

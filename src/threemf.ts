@@ -51,6 +51,29 @@ const DESCRIPTION_MAX = 5000;
 
 const u16 = (b: Uint8Array, o: number) => b[o]! | (b[o + 1]! << 8);
 const u32 = (b: Uint8Array, o: number) => (b[o]! | (b[o + 1]! << 8) | (b[o + 2]! << 16) | (b[o + 3]! << 24)) >>> 0;
+const u64 = (b: Uint8Array, o: number) => u32(b, o) + u32(b, o + 4) * 2 ** 32;
+const MAX32 = 0xffffffff;
+
+/** An entry's Zip64 extra field (id 1): its real sizes and offset, each there only when the 32-bit field is MAX32. */
+function zip64Values(extra: Uint8Array, e: { size: number; compressed: number; offset: number }) {
+  for (let p = 0; p + 4 <= extra.length;) {
+    const id = u16(extra, p);
+    const length = u16(extra, p + 2);
+    if (id === 1) {
+      let q = p + 4;
+      const next = () => {
+        const v = q + 8 <= p + 4 + length ? u64(extra, q) : NaN;
+        q += 8;
+        return v;
+      };
+      if (e.size === MAX32) e.size = next();
+      if (e.compressed === MAX32) e.compressed = next();
+      if (e.offset === MAX32) e.offset = next();
+      return;
+    }
+    p += 4 + length;
+  }
+}
 
 type Entry = { name: string; method: number; compressed: number; size: number; offset: number };
 
@@ -67,9 +90,19 @@ async function directory(src: ByteSource): Promise<Entry[] | null> {
     }
   }
   if (eocd < 0) return null;
-  const count = u16(tail, eocd + 10);
-  const dirSize = u32(tail, eocd + 12);
-  const dirOffset = u32(tail, eocd + 16);
+  let count = u16(tail, eocd + 10);
+  let dirSize = u32(tail, eocd + 12);
+  let dirOffset = u32(tail, eocd + 16);
+  // Zip64, as Bambu Studio writes even small files: the real numbers are in the Zip64 end record its locator points to.
+  if ((count === 0xffff || dirSize === MAX32 || dirOffset === MAX32) && eocd >= 20 && u32(tail, eocd - 20) === 0x07064b50) {
+    const at = u64(tail, eocd - 20 + 8);
+    if (at + 56 > src.size) return null;
+    const record = await src.read(at, 56);
+    if (u32(record, 0) !== 0x06064b50) return null;
+    count = u64(record, 32);
+    dirSize = u64(record, 40);
+    dirOffset = u64(record, 48);
+  }
   if (dirOffset + dirSize > src.size || dirSize > 16 * 1024 * 1024) return null;
   const dir = await src.read(dirOffset, dirSize);
   const entries: Entry[] = [];
@@ -80,7 +113,11 @@ async function directory(src: ByteSource): Promise<Entry[] | null> {
     const extraLength = u16(dir, p + 30);
     const commentLength = u16(dir, p + 32);
     const name = new TextDecoder().decode(dir.subarray(p + 46, p + 46 + nameLength));
-    entries.push({ name, method: u16(dir, p + 10), compressed: u32(dir, p + 20), size: u32(dir, p + 24), offset: u32(dir, p + 42) });
+    const entry = { name, method: u16(dir, p + 10), compressed: u32(dir, p + 20), size: u32(dir, p + 24), offset: u32(dir, p + 42) };
+    if (entry.size === MAX32 || entry.compressed === MAX32 || entry.offset === MAX32) {
+      zip64Values(dir.subarray(p + 46 + nameLength, p + 46 + nameLength + extraLength), entry);
+    }
+    entries.push(entry);
     p += 46 + nameLength + extraLength + commentLength;
   }
   return entries;
