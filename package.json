@@ -1,0 +1,40 @@
+{
+  "name": "model-readers",
+  "version": "0.1.0",
+  "description": "The numbers of a 3D print read from its model file: a Bambu Studio 3MF's slicer totals, colours and title, and print times scaled to the A1.",
+  "license": "Apache-2.0",
+  "author": "Marcel Bruckner",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.1",
+    "typescript": "^6",
+    "vitest": "^4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/3D-Bruckner/model-readers.git"
+  }
+}
